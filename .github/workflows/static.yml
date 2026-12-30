@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ТурбоДвор: гонка за огнями</title>
+  <script src="https://telegram.org/js/telegram-web-app.js?65"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: #101625; color: #f6f8ff;
+      font: 16px/1.4 system-ui, sans-serif;
+    }
+    main {
+      max-width: 460px; margin: auto;
+      padding:
+        calc(14px + var(--tg-content-safe-area-inset-top, env(safe-area-inset-top, 0px)))
+        calc(14px + var(--tg-content-safe-area-inset-right, env(safe-area-inset-right, 0px)))
+        calc(14px + var(--tg-content-safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))
+        calc(14px + var(--tg-content-safe-area-inset-left, env(safe-area-inset-left, 0px)));
+    }
+    h1 { margin: 0; font-size: 1.6rem; }
+    p { margin: 8px 0; }
+    .muted, small { color: #c7d1ea; }
+    .pane {
+      background: #1b2540; border: 1px solid #3a496b;
+      border-radius: 16px; padding: 14px; margin: 12px 0;
+    }
+    label { display: block; margin: 10px 0; }
+    button, select {
+      font: inherit; min-height: 46px; border-radius: 11px;
+      padding: 8px 12px; color: #f6f8ff; background: #283858;
+      border: 1px solid #536991;
+    }
+    button { cursor: pointer; }
+    button:focus-visible, select:focus-visible {
+      outline: 3px solid #ffdc75; outline-offset: 2px;
+    }
+    select { display: block; width: 100%; margin-top: 4px; }
+    .primary {
+      width: 100%; font-weight: 800; background: #ffdc75;
+      border-color: #ffdc75; color: #202238;
+    }
+    .row { display: flex; gap: 8px; margin: 8px 0; }
+    .row > button { flex: 1; }
+    #controls button {
+      min-height: 54px; padding: 5px 3px;
+      touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    #controls button.held { background: #405a8f; }
+    #hud { text-align: center; font-variant-numeric: tabular-nums; }
+    #stage {
+      position: relative; width: min(100%, 350px); margin-inline: auto;
+    }
+    canvas { display: block; width: 100%; height: auto; border-radius: 14px; }
+    #overlay {
+      position: absolute; inset: 0; display: grid; place-items: center;
+      padding: 16px; background: #0b1025c9; border-radius: 14px;
+      text-align: center;
+    }
+    #notice { display: block; font-size: 1.1rem; margin: 0 0 12px; }
+    [hidden] { display: none !important; }
+    summary { cursor: pointer; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>🏁 ТурбоДвор</h1>
+
+  <section id="menu">
+    <p class="muted">Гонка за огнями · Два круга против машинки Лиса</p>
+    <div class="pane">
+      <label>Трасса <select id="track"></select></label>
+      <p id="story"></p>
+      <p id="record" class="muted"></p>
+      <label>Машина <select id="car"></select></label>
+      <p id="garage" class="muted"></p>
+      <button id="start" class="primary" type="button">На старт!</button>
+    </div>
+    <p>Держи <b>Газ</b> одним пальцем, рули другим.
+       Ячейка включает турбо. Финишируй, чтобы взять её в гараж.</p>
+    <p><small>На компьютере: стрелки или WASD, Esc — пауза.</small></p>
+    <details class="pane">
+      <summary>Сохранения и данные</summary>
+      <p>Игра хранит ячейки и рекорды на этом устройстве. Код игры
+         не читает данные профиля Telegram и не отправляет прогресс на сервер.
+         Telegram и хостинг обрабатывают технические данные подключения,
+         например IP-адрес.</p>
+      <button id="erase" type="button">Сбросить прогресс</button>
+      <p id="storageNote" role="status"></p>
+    </details>
+  </section>
+
+  <section id="game" hidden aria-label="Заезд">
+    <p id="hud"></p>
+    <div id="stage">
+      <canvas id="scene" width="720" height="880"
+              aria-label="Овальная гоночная трасса с видом сверху"></canvas>
+      <div id="overlay" hidden>
+        <div>
+          <strong id="notice" role="status"></strong>
+          <button id="resume" type="button" hidden>Продолжить</button>
+          <button id="again" type="button" hidden>Ещё заезд</button>
+        </div>
+      </div>
+    </div>
+    <div class="row" id="controls">
+      <button type="button" data-key="left" aria-label="Налево">◀</button>
+      <button type="button" data-key="right" aria-label="Направо">▶</button>
+      <button type="button" data-key="brake">Тормоз</button>
+      <button type="button" data-key="gas">Газ</button>
+    </div>
+    <div class="row">
+      <button id="pause" type="button">Пауза</button>
+      <button id="back" type="button">В гараж</button>
+    </div>
+  </section>
+</main>
+
+<script>
+'use strict';
+
+const el = id => document.getElementById(id);
+const tg = window.Telegram?.WebApp;
+const inTelegram = !!tg?.initData;
+const tracks = [
+  { name: 'Двор фонарей', story: 'Лис: «Начнём с широкой дворовой трассы!»',
+    ground: '#244539', road: '#384158', rail: '#92e4ac',
+    inner: 69, outer: 151, grip: 12, rival: 31 },
+  { name: 'Школьный стадион', story: 'Лис: «Тормози до поворота — бортики близко!»',
+    ground: '#554032', road: '#464053', rail: '#ffc597',
+    inner: 88, outer: 137, grip: 11, rival: 28 },
+  { name: 'Северный каток', story: 'Лис: «На льду начинай поворачивать раньше!»',
+    ground: '#284664', road: '#3b6386', rail: '#b5efff',
+    inner: 74, outer: 149, grip: 4.6, rival: 27 }
+];
+const cars = [
+  ['Искра', '#ffda74'], ['Ракета', '#ff847d'], ['Лайм', '#b5f172'],
+  ['Полярник', '#90d6ff'], ['Комета', '#ffad6c'], ['Мята', '#79efcc'],
+  ['Фантом', '#ac96ff'], ['Заря', '#ff91bf'], ['Шторм', '#86a9ff'],
+  ['Северное сияние', '#e9ffa6']
+];
+
+const SAVE = 'turbodvor-save-v1';
+const empty = () => ({ cells: 0, best: [null, null, null] });
+function load() {
+  try {
+    const data = JSON.parse(localStorage.getItem(SAVE));
+    if (!data) return empty();
+    return {
+      cells: Number.isSafeInteger(data.cells) && data.cells >= 0 ? data.cells : 0,
+      best: tracks.map((_, i) => {
+        const t = data.best?.[i];
+        return Number.isFinite(t) && t > 0 ? t : null;
+      })
+    };
+  } catch { return empty(); }
+}
+let saved = load();
+function save() {
+  try {
+    localStorage.setItem(SAVE, JSON.stringify(saved));
+    return true;
+  } catch { return false; }
+}
+const sec = time => time.toFixed(2).replace('.', ',') + ' с';
+const goal = 2 * Math.PI * 2;
+const CX = 180, CY = 220, STRETCH = 1.28;
+const circle = Math.PI * 2;
+const point = (radius, angle) => ({
+  x: CX + radius * Math.cos(angle),
+  y: CY + radius * STRETCH * Math.sin(angle)
+});
+const radiusOf = (x, y) => Math.hypot(x - CX, (y - CY) / STRETCH);
+const angleOf = (x, y) => Math.atan2((y - CY) / STRETCH, x - CX);
+const steerAngle = a => Math.atan2(STRETCH * Math.cos(a), -Math.sin(a));
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
+
+const ctx = el('scene').getContext('2d');
+ctx.setTransform(2, 0, 0, 2, 0, 0);
+
+let phase = 'menu', pausedFrom = 'race';
+let trackId = 0, carId = 0, road = tracks[0], car, cells = [];
+let countdown = 3, raceTime = 0, collected = 0, boost = 0;
+let lastFrame = performance.now();
+
+tracks.forEach((t, i) => el('track').add(new Option(t.name, i)));
+function refreshMenu() {
+  const index = Number(el('track').value);
+  el('story').textContent = tracks[index].story;
+  el('record').textContent = saved.best[index] === null
+    ? 'Личного рекорда пока нет.'
+    : 'Личный рекорд: ' + sec(saved.best[index]);
+
+  const previous = Number(el('car').value);
+  el('car').replaceChildren();
+  cars.forEach(([name], i) => {
+    const open = saved.cells >= 3 * i;
+    const option = new Option(open ? name : `${name} 🔒 ${3 * i} ячеек`, i);
+    option.disabled = !open;
+    el('car').add(option);
+  });
+  el('car').value = !el('car').options[previous]?.disabled &&
+                    el('car').options[previous] ? previous : 0;
+  el('garage').textContent =
+    `Ячейки: ${saved.cells} · Машины: ${Math.min(10, 1 + Math.floor(saved.cells / 3))}/10`;
+}
+refreshMenu();
+
+const pointers = new Map();
+const keys = new Set();
+const bindings = {
+  ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
+  ArrowUp: 'gas', KeyW: 'gas', ArrowDown: 'brake', KeyS: 'brake'
+};
+const touchButtons = [...el('controls').querySelectorAll('button')];
+const held = action => [...pointers.values()].includes(action) ||
+                        [...keys].some(code => bindings[code] === action);
+function syncControls() {
+  touchButtons.forEach(b => b.classList.toggle('held', held(b.dataset.key)));
+}
+function clearInput() { pointers.clear(); keys.clear(); syncControls(); }
+
+for (const button of touchButtons) {
+  button.addEventListener('pointerdown', e => {
+    if (phase !== 'race' || e.button !== 0) return;
+    e.preventDefault();
+    button.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, button.dataset.key);
+    syncControls();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    button.addEventListener(type, e => {
+      pointers.delete(e.pointerId);
+      syncControls();
+    });
+  }
+}
+window.addEventListener('keydown', e => {
+  if (e.code === 'Escape' && !e.repeat) {
+    if (phase === 'paused') resume();
+    else if (phase === 'race' || phase === 'countdown') pause();
+    return;
+  }
+  if (phase !== 'race' || !bindings[e.code]) return;
+  e.preventDefault();
+  keys.add(e.code); syncControls();
+});
+window.addEventListener('keyup', e => { keys.delete(e.code); syncControls(); });
+window.addEventListener('blur', pause);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pause();
+});
+
+function overlay(text = '', action = '') {
+  el('notice').textContent = text;
+  el('overlay').hidden = !text;
+  el('resume').hidden = action !== 'resume';
+  el('again').hidden = action !== 'again';
+}
+function start() {
+  trackId = Number(el('track').value);
+  carId = Number(el('car').value);
+  road = tracks[trackId];
+
+  const mid = (road.inner + road.outer) / 2;
+  car = { ...point(mid, 0), heading: Math.PI / 2, vx: 0, vy: 0, progress: 0 };
+  cells = [0.48, 1.39, 2.30, 3.24, 4.18, 5.19].map((a, i) => ({
+    ...point(mid + (i % 2 === 0 ? 9 : -9), a), taken: false
+  }));
+  raceTime = 0; countdown = 3; collected = 0; boost = 0;
+  phase = 'countdown';
+  clearInput();
+  el('menu').hidden = true;
+  el('game').hidden = false;
+  el('pause').disabled = false;
+  overlay('3');
+  draw();
+  if (inTelegram) tg.BackButton?.show();
+  el('pause').focus({ preventScroll: true });
+}
+function pause() {
+  if (phase !== 'race' && phase !== 'countdown') return;
+  pausedFrom = phase; phase = 'paused';
+  clearInput();
+  overlay('Пауза', 'resume');
+}
+function resume() {
+  if (phase !== 'paused') return;
+  phase = pausedFrom;
+  overlay(phase === 'countdown' ? String(Math.ceil(countdown)) : '');
+  el('pause').focus({ preventScroll: true });
+}
+function garage() {
+  phase = 'menu';
+  clearInput();
+  el('game').hidden = true;
+  el('menu').hidden = false;
+  if (inTelegram) tg.BackButton?.hide();
+  refreshMenu();
+  el('start').focus({ preventScroll: true });
+}
+function finish() {
+  phase = 'finished';
+  clearInput();
+  el('pause').disabled = true;
+  const best = saved.best[trackId];
+  const record = best === null || raceTime < best;
+  const result = Math.abs(raceTime - road.rival) < 0.005 ? 'Ничья!' :
+                 raceTime < road.rival ? 'Ты обошёл машинку Лиса!' :
+                 'Машинка Лиса финишировала первой.';
+  if (record) saved.best[trackId] = raceTime;
+  saved.cells += collected;
+  const stored = save();
+  overlay(`${result} Твоё время: ${sec(raceTime)}. Лис: ${sec(road.rival)}. ` +
+          `Ячейки: +${collected}.${record ? ' Личный рекорд!' : ''}` +
+          (stored ? '' : ' Сохранение недоступно.'), 'again');
+  el('again').focus({ preventScroll: true });
+}
+
+function drive(dt) {
+  const before = car.progress;
+  const angleBefore = angleOf(car.x, car.y);
+  const speed = Math.hypot(car.vx, car.vy);
+  const steering = Number(held('right')) - Number(held('left'));
+  car.heading += steering * (1.32 + 1.0 * Math.min(speed / 100, 1)) * dt;
+
+  const fx = Math.cos(car.heading), fy = Math.sin(car.heading);
+  let forward = car.vx * fx + car.vy * fy;
+  let sideways = -car.vx * fy + car.vy * fx;
+  boost = Math.max(0, boost - dt);
+  if (held('brake')) forward *= Math.exp(-5.5 * dt);
+  else if (held('gas')) forward += (boost > 0 ? 184 : 126) * dt;
+
+  forward = clamp(forward * Math.exp(-0.95 * dt), 0, boost > 0 ? 150 : 116);
+  sideways *= Math.exp(-road.grip * dt);
+  car.vx = fx * forward - fy * sideways;
+  car.vy = fy * forward + fx * sideways;
+
+  const x = car.x + car.vx * dt, y = car.y + car.vy * dt;
+  const angle = angleOf(x, y);
+  const r = radiusOf(x, y);
+  const legal = clamp(r, road.inner + 7, road.outer - 7);
+  if (r !== legal) {
+    Object.assign(car, point(legal, angle));
+    car.vx *= 0.40; car.vy *= 0.40;
+  } else {
+    car.x = x; car.y = y;
+  }
+
+  // Пересечение угла ±π не добавляет лишний круг.
+  // Движение назад уменьшает пройденную дистанцию.
+  const change = angle - angleBefore;
+  car.progress += Math.atan2(Math.sin(change), Math.cos(change));
+
+  for (const cell of cells) {
+    if (!cell.taken && Math.hypot(cell.x - car.x, cell.y - car.y) < 14) {
+      cell.taken = true;
+      collected++;
+      boost = 0.95;
+    }
+  }
+  if (car.progress >= goal) {
+    const fraction = clamp((goal - before) / (car.progress - before), 0, 1);
+    raceTime += dt * fraction;
+    finish();
+  } else {
+    raceTime += dt;
+  }
+}
+
+function ring(r) {
+  ctx.beginPath();
+  ctx.ellipse(CX, CY, r, r * STRETCH, 0, 0, circle);
+}
+function marker(x, y) {
+  ctx.fillStyle = '#ffdf75';
+  ctx.beginPath();
+  ctx.moveTo(x, y - 7); ctx.lineTo(x + 6, y);
+  ctx.lineTo(x, y + 7); ctx.lineTo(x - 6, y); ctx.closePath();
+  ctx.fill();
+}
+function model(p, heading, color, style, ghost = false) {
+  ctx.save();
+  ctx.translate(p.x, p.y); ctx.rotate(heading);
+  ctx.globalAlpha = ghost ? 0.62 : 1;
+  const nose = 10 + style % 3;
+  ctx.fillStyle = '#151d2f';
+  for (const x of [-7, 5]) {
+    ctx.fillRect(x - 2, -8, 5, 4);
+    ctx.fillRect(x - 2, 4, 5, 4);
+  }
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(-10, -6); ctx.lineTo(nose - 3, -6);
+  ctx.lineTo(nose, -4); ctx.lineTo(nose, 4);
+  ctx.lineTo(nose - 3, 6); ctx.lineTo(-10, 6);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#24314f';
+  ctx.fillRect(style % 3 - 2, -4, 5, 8);
+  ctx.fillStyle = '#fff5cf';
+  ctx.fillRect(nose - 2, -4, 2, 2);
+  ctx.fillRect(nose - 2, 2, 2, 2);
+  if (style >= 5) ctx.fillRect(-9, -5, 2, 10);
+  ctx.restore();
+}
+function draw() {
+  ctx.fillStyle = road.ground;
+  ctx.fillRect(0, 0, 360, 440);
+
+  ring(road.outer); ctx.fillStyle = road.road; ctx.fill();
+  ring(road.inner); ctx.fillStyle = road.ground; ctx.fill();
+  ctx.strokeStyle = road.rail; ctx.lineWidth = 2.5;
+  ring(road.outer); ctx.stroke();
+  ring(road.inner); ctx.stroke();
+
+  const mid = (road.inner + road.outer) / 2;
+  ctx.setLineDash([7, 10]); ctx.lineWidth = 1;
+  ctx.strokeStyle = '#d4e8ff63'; ring(mid); ctx.stroke();
+  ctx.setLineDash([]);
+
+  const width = (road.outer - road.inner) / 10;
+  for (let i = 0; i < 10; i++) {
+    for (let j = 0; j < 2; j++) {
+      ctx.fillStyle = (i + j) % 2 ? '#1a2237' : '#f4f6ff';
+      ctx.fillRect(CX + road.inner + i * width, CY - 5 + 5 * j, width, 5);
+    }
+  }
+  ctx.fillStyle = '#f4f6ff';
+  ctx.font = '700 18px system-ui';
+  ctx.textAlign = 'center';
+  ctx.fillText('ТУРБОДВОР', CX, CY - 5);
+  ctx.font = '13px system-ui';
+  ctx.fillText(`Фонари: ${collected}/${cells.length}`, CX, CY + 17);
+  cells.filter(c => !c.taken).forEach(c => marker(c.x, c.y));
+
+  const rivalAngle = Math.min(raceTime / road.rival, 1) * goal;
+  model(point(mid - 14, rivalAngle), steerAngle(rivalAngle), '#caeaff', 2, true);
+  model(car, car.heading, cars[carId][1], carId);
+  if (boost > 0) {
+    ctx.strokeStyle = '#ffdf75'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(car.x, car.y, 14, 0, circle); ctx.stroke();
+  }
+  const lap = clamp(1 + Math.floor(car.progress / circle), 1, 2);
+  el('hud').textContent =
+    `Круг ${lap}/2 · ${sec(raceTime)} · ⚡ ${collected}${boost > 0 ? ' · Турбо!' : ''}`;
+}
+
+function frame(now) {
+  const dt = Math.min(0.04, Math.max(0, (now - lastFrame) / 1000));
+  lastFrame = now;
+  if (phase === 'countdown') {
+    const previous = Math.ceil(countdown);
+    countdown -= dt;
+    if (countdown <= 0) { phase = 'race'; overlay(); }
+    else if (Math.ceil(countdown) !== previous) overlay(String(Math.ceil(countdown)));
+  } else if (phase === 'race') {
+    // Маленькие шаги делают сопротивление и удары стабильнее.
+    let remaining = dt;
+    while (remaining > 0 && phase === 'race') {
+      const step = Math.min(remaining, 1 / 120);
+      drive(step);
+      remaining -= step;
+    }
+    draw();
+  }
+  requestAnimationFrame(frame);
+}
+
+el('track').onchange = refreshMenu;
+el('start').onclick = start;
+el('again').onclick = start;
+el('pause').onclick = pause;
+el('resume').onclick = resume;
+el('back').onclick = garage;
+el('erase').onclick = () => {
+  if (!window.confirm('Удалить ячейки и рекорды на этом устройстве?')) return;
+  saved = empty();
+  try {
+    localStorage.removeItem(SAVE);
+    el('storageNote').textContent = 'Прогресс удалён.';
+  } catch {
+    el('storageNote').textContent = 'Не удалось очистить хранилище браузера.';
+  }
+  refreshMenu();
+};
+
+if (inTelegram) {
+  tg.BackButton?.onClick(garage);
+  tg.ready();
+  tg.expand();
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
